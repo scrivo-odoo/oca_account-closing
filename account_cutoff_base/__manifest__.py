@@ -12,8 +12,7 @@
     "website": "https://github.com/OCA/account-closing",
     "depends": ["account"],
     "data": [
-        "security/account_cutoff_base_security.xml",
-        "security/ir.model.access.csv",
+        "security/ir.access.csv",
         "views/res_config_settings.xml",
         "views/account_cutoff.xml",
         "views/account_cutoff_line.xml",
