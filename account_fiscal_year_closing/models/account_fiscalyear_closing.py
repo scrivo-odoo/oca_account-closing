@@ -263,8 +263,9 @@ class AccountFiscalyearClosing(models.Model):
             closing.mapped("move_ids.line_ids").filtered(
                 "reconciled"
             ).remove_move_reconcile()
-            closing.move_ids.button_cancel()
-            closing.move_ids.unlink()
+            # Odoo deletes an entry, cancels it when the audit trail is restricted,
+            # and reverses it when it can neither be deleted nor cancelled
+            closing.move_ids._unlink_or_reverse()
         return True
 
     def button_calculate(self):
