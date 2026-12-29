@@ -375,3 +375,78 @@ class TestAccountFiscalYearClosing(AccountTestInvoicingCommon):
 
         posted = fy_closing.button_post()
         self.assertTrue(posted, "Fiscal Year closing is not posted!")
+
+    def _posted_sale_closing(self):
+        """A closing of the sale account, calculated and posted."""
+        self.create_simple_invoice(
+            self.the_day, self.partner, "out_invoice"
+        ).action_post()
+        fy_closing = self.env["account.fiscalyear.closing"].create(
+            {
+                "name": "Closing fy",
+                "date_start": self.start_of_this_year,
+                "date_end": self.end_of_this_year,
+                "date_opening": self.start_of_next_year,
+                "check_draft_moves": True,
+                "move_config_ids": [
+                    Command.create(
+                        {
+                            "name": "Economic Accounts Closing",
+                            "journal_id": self.closing_journal.id,
+                            "code": "REV",
+                            "move_type": "loss_profit",
+                            "closing_type_default": "balance",
+                            "date": self.end_of_this_year,
+                            "sequence": 1,
+                            "mapping_ids": [
+                                Command.create(
+                                    {
+                                        "src_accounts": self.a_sale.code,
+                                        "dest_account_id": [self.a_pf_closing.id],
+                                    },
+                                )
+                            ],
+                        },
+                    ),
+                ],
+            }
+        )
+        fy_closing.button_calculate()
+        fy_closing.button_post()
+        return fy_closing
+
+    def _sale_balance(self):
+        lines = self.move_line_obj.search(
+            [("account_id", "=", self.a_sale.id), ("parent_state", "=", "posted")]
+        )
+        return sum(lines.mapped("balance"))
+
+    def test_cancel_of_a_posted_closing_with_a_restricted_audit_trail(self):
+        """A posted entry cannot be deleted when the audit trail is restricted: the
+        cancel of a closing cancels its entries, and the closing can be recovered
+        and posted again."""
+        self.env.company.restrictive_audit_trail = True
+        fy_closing = self._posted_sale_closing()
+        moves = fy_closing.move_ids
+        self.assertEqual(self._sale_balance(), 0.0)
+        fy_closing.button_cancel()
+        self.assertEqual(fy_closing.state, "cancelled")
+        self.assertEqual(moves.mapped("state"), ["cancel"])
+        self.assertNotEqual(self._sale_balance(), 0.0)
+        fy_closing.button_recover()
+        fy_closing.button_calculate()
+        fy_closing.button_post()
+        self.assertEqual(fy_closing.state, "posted")
+        self.assertEqual(self._sale_balance(), 0.0)
+
+    def test_cancel_of_a_posted_closing_without_a_restricted_audit_trail(self):
+        """Without a restricted audit trail the cancel of a closing still deletes
+        its entries."""
+        self.env.company.restrictive_audit_trail = False
+        fy_closing = self._posted_sale_closing()
+        moves = fy_closing.move_ids
+        fy_closing.button_cancel()
+        self.assertEqual(fy_closing.state, "cancelled")
+        self.assertFalse(moves.exists())
+        self.assertNotEqual(self._sale_balance(), 0.0)
+
