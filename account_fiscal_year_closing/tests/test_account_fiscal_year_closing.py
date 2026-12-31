@@ -5,6 +5,7 @@
 from dateutil.relativedelta import relativedelta
 
 from odoo import fields
+from odoo.exceptions import UserError
 from odoo.fields import Command
 from odoo.tests import tagged
 
@@ -450,3 +451,30 @@ class TestAccountFiscalYearClosing(AccountTestInvoicingCommon):
         self.assertFalse(moves.exists())
         self.assertNotEqual(self._sale_balance(), 0.0)
 
+    def test_cancel_of_a_closing_in_a_locked_year_is_refused(self):
+        """A closing of a year that the global lock date covers is not taken back:
+        its entries stay posted and no reversal lands in the next year."""
+        self.env.company.restrictive_audit_trail = True
+        fy_closing = self._posted_sale_closing()
+        moves = fy_closing.move_ids
+        self.env.company.fiscalyear_lock_date = self.end_of_this_year
+        with self.assertRaises(UserError):
+            fy_closing.button_cancel()
+        self.assertEqual(fy_closing.state, "posted")
+        self.assertEqual(moves.mapped("state"), ["posted"])
+        self.assertEqual(fy_closing.move_ids, moves)
+        self.assertEqual(self._sale_balance(), 0.0)
+
+    def test_a_cancelled_closing_is_not_deleted_with_the_entries_the_audit_trail_keeps(
+        self,
+    ):
+        """The entries of a cancelled closing stay as the audit trail keeps them: the
+        closing is not deleted together with them."""
+        self.env.company.restrictive_audit_trail = True
+        fy_closing = self._posted_sale_closing()
+        moves = fy_closing.move_ids
+        fy_closing.button_cancel()
+        with self.assertRaises(UserError):
+            fy_closing.unlink()
+        self.assertTrue(fy_closing.exists())
+        self.assertEqual(moves.exists(), moves)
