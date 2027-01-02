@@ -263,8 +263,11 @@ class AccountFiscalyearClosing(models.Model):
             closing.mapped("move_ids.line_ids").filtered(
                 "reconciled"
             ).remove_move_reconcile()
-            closing.move_ids.button_cancel()
-            closing.move_ids.unlink()
+            # Cancel first, so that a lock date refuses the cancel of a closed year;
+            # an entry that the audit trail keeps stays cancelled, the rest is deleted
+            moves = closing.move_ids.filtered(lambda m: m.state != "cancel")
+            moves.button_cancel()
+            moves.filtered(lambda m: not m._is_protected_by_audit_trail()).unlink()
         return True
 
     def button_calculate(self):
@@ -334,6 +337,13 @@ class AccountFiscalyearClosing(models.Model):
                 self.env._(
                     "You can't remove any closing that is not in draft or "
                     "cancelled state."
+                )
+            )
+        if any(m._is_protected_by_audit_trail() for m in self.move_ids):
+            raise exceptions.UserError(
+                self.env._(
+                    "You can't remove a closing whose entries are kept by the "
+                    "audit trail."
                 )
             )
 

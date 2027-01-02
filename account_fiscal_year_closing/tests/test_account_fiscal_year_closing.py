@@ -5,6 +5,7 @@
 from dateutil.relativedelta import relativedelta
 
 from odoo import fields
+from odoo.exceptions import UserError
 from odoo.fields import Command
 from odoo.tests import tagged
 
@@ -375,3 +376,105 @@ class TestAccountFiscalYearClosing(AccountTestInvoicingCommon):
 
         posted = fy_closing.button_post()
         self.assertTrue(posted, "Fiscal Year closing is not posted!")
+
+    def _posted_sale_closing(self):
+        """A closing of the sale account, calculated and posted."""
+        self.create_simple_invoice(
+            self.the_day, self.partner, "out_invoice"
+        ).action_post()
+        fy_closing = self.env["account.fiscalyear.closing"].create(
+            {
+                "name": "Closing fy",
+                "date_start": self.start_of_this_year,
+                "date_end": self.end_of_this_year,
+                "date_opening": self.start_of_next_year,
+                "check_draft_moves": True,
+                "move_config_ids": [
+                    Command.create(
+                        {
+                            "name": "Economic Accounts Closing",
+                            "journal_id": self.closing_journal.id,
+                            "code": "REV",
+                            "move_type": "loss_profit",
+                            "closing_type_default": "balance",
+                            "date": self.end_of_this_year,
+                            "sequence": 1,
+                            "mapping_ids": [
+                                Command.create(
+                                    {
+                                        "src_accounts": self.a_sale.code,
+                                        "dest_account_id": [self.a_pf_closing.id],
+                                    },
+                                )
+                            ],
+                        },
+                    ),
+                ],
+            }
+        )
+        fy_closing.button_calculate()
+        fy_closing.button_post()
+        return fy_closing
+
+    def _sale_balance(self):
+        lines = self.move_line_obj.search(
+            [("account_id", "=", self.a_sale.id), ("parent_state", "=", "posted")]
+        )
+        return sum(lines.mapped("balance"))
+
+    def test_cancel_of_a_posted_closing_with_a_restricted_audit_trail(self):
+        """A posted entry cannot be deleted when the audit trail is restricted: the
+        cancel of a closing cancels its entries, and the closing can be recovered
+        and posted again."""
+        self.env.company.restrictive_audit_trail = True
+        fy_closing = self._posted_sale_closing()
+        moves = fy_closing.move_ids
+        self.assertEqual(self._sale_balance(), 0.0)
+        fy_closing.button_cancel()
+        self.assertEqual(fy_closing.state, "cancelled")
+        self.assertEqual(moves.mapped("state"), ["cancel"])
+        self.assertNotEqual(self._sale_balance(), 0.0)
+        fy_closing.button_recover()
+        fy_closing.button_calculate()
+        fy_closing.button_post()
+        self.assertEqual(fy_closing.state, "posted")
+        self.assertEqual(self._sale_balance(), 0.0)
+
+    def test_cancel_of_a_posted_closing_without_a_restricted_audit_trail(self):
+        """Without a restricted audit trail the cancel of a closing still deletes
+        its entries."""
+        self.env.company.restrictive_audit_trail = False
+        fy_closing = self._posted_sale_closing()
+        moves = fy_closing.move_ids
+        fy_closing.button_cancel()
+        self.assertEqual(fy_closing.state, "cancelled")
+        self.assertFalse(moves.exists())
+        self.assertNotEqual(self._sale_balance(), 0.0)
+
+    def test_cancel_of_a_closing_in_a_locked_year_is_refused(self):
+        """A closing of a year that the global lock date covers is not taken back:
+        its entries stay posted and no reversal lands in the next year."""
+        self.env.company.restrictive_audit_trail = True
+        fy_closing = self._posted_sale_closing()
+        moves = fy_closing.move_ids
+        self.env.company.fiscalyear_lock_date = self.end_of_this_year
+        with self.assertRaises(UserError):
+            fy_closing.button_cancel()
+        self.assertEqual(fy_closing.state, "posted")
+        self.assertEqual(moves.mapped("state"), ["posted"])
+        self.assertEqual(fy_closing.move_ids, moves)
+        self.assertEqual(self._sale_balance(), 0.0)
+
+    def test_a_cancelled_closing_is_not_deleted_with_the_entries_the_audit_trail_keeps(
+        self,
+    ):
+        """The entries of a cancelled closing stay as the audit trail keeps them: the
+        closing is not deleted together with them."""
+        self.env.company.restrictive_audit_trail = True
+        fy_closing = self._posted_sale_closing()
+        moves = fy_closing.move_ids
+        fy_closing.button_cancel()
+        with self.assertRaises(UserError):
+            fy_closing.unlink()
+        self.assertTrue(fy_closing.exists())
+        self.assertEqual(moves.exists(), moves)
