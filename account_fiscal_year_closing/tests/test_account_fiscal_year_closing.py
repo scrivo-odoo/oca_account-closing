@@ -377,8 +377,9 @@ class TestAccountFiscalYearClosing(AccountTestInvoicingCommon):
         posted = fy_closing.button_post()
         self.assertTrue(posted, "Fiscal Year closing is not posted!")
 
-    def _posted_sale_closing(self):
-        """A closing of the sale account, calculated and posted."""
+    def _posted_sale_closing(self, more_steps=()):
+        """A closing of the sale account, calculated and posted; ``more_steps`` are
+        the values of the steps that follow it."""
         self.create_simple_invoice(
             self.the_day, self.partner, "out_invoice"
         ).action_post()
@@ -409,6 +410,7 @@ class TestAccountFiscalYearClosing(AccountTestInvoicingCommon):
                             ],
                         },
                     ),
+                    *(Command.create(step) for step in more_steps),
                 ],
             }
         )
@@ -478,3 +480,36 @@ class TestAccountFiscalYearClosing(AccountTestInvoicingCommon):
             fy_closing.unlink()
         self.assertTrue(fy_closing.exists())
         self.assertEqual(moves.exists(), moves)
+
+    def test_a_step_disabled_after_a_cancel_does_not_post_its_cancelled_entry(self):
+        """The audit trail keeps the cancelled entry of a step: a closing that is
+        recovered with that step disabled is posted without it."""
+        self.env.company.restrictive_audit_trail = True
+        fy_closing = self._posted_sale_closing(
+            [
+                {
+                    "name": "Opening",
+                    "journal_id": self.closing_journal.id,
+                    "code": "OPEN",
+                    "inverse": "REV",
+                    "move_type": "opening",
+                    "date": self.start_of_next_year,
+                    "sequence": 2,
+                }
+            ]
+        )
+        opening = fy_closing.move_config_ids.filtered(lambda c: c.code == "OPEN")
+        opening_entry = opening.move_id
+        self.assertEqual(opening_entry.state, "posted")
+        fy_closing.button_cancel()
+        fy_closing.button_recover()
+        opening.enabled = False
+        fy_closing.button_calculate()
+        fy_closing.button_post()
+        self.assertEqual(fy_closing.state, "posted")
+        self.assertEqual(opening_entry.state, "cancel")
+        self.assertFalse(opening.move_id)
+        self.assertEqual(
+            fy_closing.move_ids.filtered(lambda m: m.state == "posted"),
+            (fy_closing.move_config_ids - opening).move_id,
+        )
