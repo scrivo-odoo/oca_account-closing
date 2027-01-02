@@ -268,6 +268,8 @@ class AccountFiscalyearClosing(models.Model):
             moves = closing.move_ids.filtered(lambda m: m.state != "cancel")
             moves.button_cancel()
             moves.filtered(lambda m: not m._is_protected_by_audit_trail()).unlink()
+            # A step that is not calculated again must not post its cancelled entry
+            closing.move_config_ids.move_id = False
         return True
 
     def button_calculate(self):
